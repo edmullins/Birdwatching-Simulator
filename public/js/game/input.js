@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------
 // Birds are no longer collected by clicking - the player types a bird's
 // name into the textbox in views/level.js, and game/birdSpawner.js's
-// attemptCatch() checks it. So this file is the spacebar/zoom half only.
+// attemptCatch() checks it. This file handles zoom input.
 //
 // Space vs. the name textbox: names contain spaces ("Northern Cardinal"),
 // but Space is also the zoom key. The rule, in one line: while the textbox
@@ -14,8 +14,8 @@
 // ---------------------------------------------------------------------
 //
 // Wires game/renderer.js's scene handle together with
-// components/binocularMask.js: holding Space zooms in (CSS-scale, no
-// asset reload, per design doc #3), releasing it zooms back out.
+// components/binocularMask.js: holding Space or a touch zooms in
+// (CSS-scale, no asset reload, per design doc #3), releasing it zooms back out.
 
 import { createBinocularMask } from '../components/binocularMask.js';
 
@@ -43,6 +43,16 @@ export function attachLevelInput({
 
   const mask = createBinocularMask({ container: sceneHost, target: scene.root, zoomMultiplier });
   let zoomed = false;
+  let spaceZoomed = false;
+  let touchPointerId = null;
+
+  function syncZoomState() {
+    const shouldZoom = spaceZoomed || touchPointerId !== null;
+    if (zoomed === shouldZoom) return;
+    zoomed = shouldZoom;
+    mask.setZoomed(zoomed);
+    onZoomChange(zoomed);
+  }
 
   function isTextEntry(target) {
     return (
@@ -57,16 +67,41 @@ export function attachLevelInput({
     return event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar';
   }
 
-  // #27: cursor-following pan. Only listens while zoomed — attaching a
-  // mousemove handler for the entire (non-zoomed) round would just be
-  // unnecessary work on every mouse tick for a value nothing reads.
+  // #27: cursor/finger-following pan.
   function handleMousemove(event) {
     mask.panTo(event.clientX, event.clientY);
   }
 
+  function handlePointerdown(event) {
+    if (event.pointerType !== 'touch' || touchPointerId !== null) return;
+    if (event.target instanceof Element && event.target.closest('button, a, input, textarea, [contenteditable="true"]')) {
+      return;
+    }
+
+    event.preventDefault();
+    touchPointerId = event.pointerId;
+    syncZoomState();
+    mask.panTo(event.clientX, event.clientY);
+    if (typeof sceneHost.setPointerCapture === 'function') {
+      sceneHost.setPointerCapture(event.pointerId);
+    }
+  }
+
+  function handlePointermove(event) {
+    if (event.pointerId === touchPointerId) {
+      mask.panTo(event.clientX, event.clientY);
+    }
+  }
+
+  function handlePointerup(event) {
+    if (event.pointerId !== touchPointerId) return;
+    touchPointerId = null;
+    syncZoomState();
+  }
+
   function handleKeydown(event) {
     if (!isSpacebar(event)) return;
-    if (zoomed) {
+    if (spaceZoomed) {
       // Held-key repeat: already zooming. Still swallow it so it can't
       // type spaces into the name textbox while Space is held down.
       event.preventDefault();
@@ -76,23 +111,25 @@ export function attachLevelInput({
     if (isTextEntry(event.target) && event.target.value.trim() !== '') return;
 
     event.preventDefault(); // Space's default action scrolls the page
-    zoomed = true;
-    mask.setZoomed(true);
+    spaceZoomed = true;
+    syncZoomState();
     eventTarget.addEventListener('mousemove', handleMousemove);
-    onZoomChange(true);
   }
 
   function handleKeyup(event) {
-    if (!isSpacebar(event) || !zoomed) return; // a Space typed into the name box
+    if (!isSpacebar(event) || !spaceZoomed) return; // a Space typed into the name box
     event.preventDefault();
-    zoomed = false;
-    mask.setZoomed(false);
+    spaceZoomed = false;
+    syncZoomState();
     eventTarget.removeEventListener('mousemove', handleMousemove);
-    onZoomChange(false);
   }
 
   eventTarget.addEventListener('keydown', handleKeydown);
   eventTarget.addEventListener('keyup', handleKeyup);
+  sceneHost.addEventListener('pointerdown', handlePointerdown);
+  eventTarget.addEventListener('pointermove', handlePointermove);
+  eventTarget.addEventListener('pointerup', handlePointerup);
+  eventTarget.addEventListener('pointercancel', handlePointerup);
 
   return {
     get zoomed() {
@@ -109,6 +146,8 @@ export function attachLevelInput({
      */
     destroy() {
       if (zoomed) {
+        spaceZoomed = false;
+        touchPointerId = null;
         zoomed = false;
         mask.setZoomed(false);
         onZoomChange(false);
@@ -119,6 +158,10 @@ export function attachLevelInput({
       eventTarget.removeEventListener('mousemove', handleMousemove);
       eventTarget.removeEventListener('keydown', handleKeydown);
       eventTarget.removeEventListener('keyup', handleKeyup);
+      sceneHost.removeEventListener('pointerdown', handlePointerdown);
+      eventTarget.removeEventListener('pointermove', handlePointermove);
+      eventTarget.removeEventListener('pointerup', handlePointerup);
+      eventTarget.removeEventListener('pointercancel', handlePointerup);
       mask.destroy();
     }
   };
